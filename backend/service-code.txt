@@ -1,0 +1,224 @@
+﻿========== src/middleware/uploadMiddleware.js ==========
+
+const multer = require("multer");
+
+const storage = multer.memoryStorage();
+
+const upload = multer({
+  storage,
+  limits: {
+    fileSize: 5 * 1024 * 1024
+  },
+  fileFilter: (req, file, cb) => {
+    if (
+      file.mimetype !== "application/pdf" ||
+      !file.originalname.toLowerCase().endsWith(".pdf")
+    ) {
+      return cb(new Error("Only PDF files are allowed."));
+    }
+
+    cb(null, true);
+  }
+});
+
+module.exports = upload;
+
+========== src/services/pdfService.js ==========
+
+const { PDFParse } = require("pdf-parse");
+
+async function extractTextFromPDF(buffer) {
+  const parser = new PDFParse({
+    data: buffer
+  });
+
+  try {
+    const result = await parser.getText();
+
+    if (!result.text || !result.text.trim()) {
+      throw new Error("No readable text found in PDF.");
+    }
+
+    return {
+      text: result.text.trim(),
+      totalPages: result.total
+    };
+  } finally {
+    await parser.destroy();
+  }
+}
+
+module.exports = {
+  extractTextFromPDF
+};
+========== src/services/chunkService.js ==========
+
+const DEFAULT_CHUNK_SIZE = 500;
+const DEFAULT_OVERLAP = 50;
+
+function chunkText(
+    text,
+    chunkSize = DEFAULT_CHUNK_SIZE,
+    overlap = DEFAULT_OVERLAP
+) {
+    if (typeof text !== "string" || !text.trim()) {
+        return [];
+    }
+
+    if (chunkSize <= 0 || overlap < 0 || overlap >= chunkSize) {
+        throw new Error("Invalid chunk size or overlap");
+    }
+
+    const words = text.trim().split(/\s+/);
+    const chunks = [];
+
+    let start = 0;
+    let chunkIndex = 0;
+
+    while (start < words.length) {
+        const end = Math.min(start + chunkSize, words.length);
+
+        chunks.push({
+            chunkIndex,
+            content: words.slice(start, end).join(" "),
+            wordCount: end - start
+        });
+
+        chunkIndex++;
+
+        if (end === words.length) break;
+
+        start = end - overlap;
+    }
+
+    return chunks;
+}
+
+module.exports = { chunkText };
+========== src/services/embeddingService.js ==========
+
+const { GoogleGenAI } = require("@google/genai");
+
+const MODEL_NAME = "gemini-embedding-001";
+
+const ai = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY
+});
+
+async function generateEmbedding(text, taskType = "RETRIEVAL_DOCUMENT") {
+    if (!text || typeof text !== "string" || !text.trim()) {
+        throw new Error("Text is required to generate an embedding");
+    }
+
+    if (!process.env.GEMINI_API_KEY) {
+        throw new Error("GEMINI_API_KEY is missing from backend .env");
+    }
+
+    const response = await ai.models.embedContent({
+        model: MODEL_NAME,
+        contents: text,
+        config: {
+            taskType
+        }
+    });
+
+    const embedding = response.embeddings?.[0]?.values;
+
+    if (!embedding || !embedding.length) {
+        throw new Error("Gemini did not return an embedding");
+    }
+
+    return embedding;
+}
+
+async function generateEmbeddings(texts) {
+    if (!Array.isArray(texts) || texts.length === 0) {
+        return [];
+    }
+
+    const embeddings = [];
+
+    for (const text of texts) {
+        const vector = await generateEmbedding(text, "RETRIEVAL_DOCUMENT");
+        embeddings.push(vector);
+    }
+
+    return embeddings;
+}
+
+module.exports = {
+    generateEmbedding,
+    generateEmbeddings
+};
+========== src/services/retrievalService.js ==========
+========== src/services/aiService.js ==========
+
+const { getGeminiClient } = require("../config/ai");
+
+const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
+
+async function generateSummary(documentText) {
+  const ai = await getGeminiClient();
+
+  const response = await ai.models.generateContent({
+    model: MODEL,
+    contents: `
+You are an AI document assistant.
+
+Summarize the following document.
+
+Requirements:
+1. Give a clear overview.
+2. Identify important key points.
+3. Explain important concepts.
+4. Mention important dates or figures.
+5. Do not invent information.
+6. Use only information from the document.
+
+DOCUMENT:
+${documentText}
+`
+  });
+
+  if (!response.text) {
+    throw new Error("Gemini returned an empty summary.");
+  }
+
+  return response.text;
+}
+
+async function answerQuestion(documentText, question) {
+  const ai = await getGeminiClient();
+
+  const response = await ai.models.generateContent({
+    model: MODEL,
+    contents: `
+You are an AI document assistant.
+
+Answer the user's question using ONLY the document below.
+
+Rules:
+1. Do not invent facts.
+2. If the answer is not present, clearly say:
+   "The answer is not available in the provided document."
+3. Keep the answer clear and relevant.
+
+DOCUMENT:
+${documentText}
+
+QUESTION:
+${question}
+`
+  });
+
+  if (!response.text) {
+    throw new Error("Gemini returned an empty answer.");
+  }
+
+  return response.text;
+}
+
+module.exports = {
+  generateSummary,
+  answerQuestion
+};
