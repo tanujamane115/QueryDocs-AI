@@ -7,7 +7,8 @@ const cors = require("cors");
 const documentRoutes = require("./routes/documentRoutes");
 const aiRoutes = require("./routes/aiRoutes");
 const historyRoutes = require("./routes/historyRoutes");
-
+const dashboardRoutes = require("./routes/dashboardRoutes");
+const authRoutes = require("./routes/authRoutes");
 const app = express();
 
 app.use(cors());
@@ -16,7 +17,8 @@ app.use(express.json({ limit: "2mb" }));
 app.use("/api/documents", documentRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/history", historyRoutes);
-
+app.use("/api/dashboard", dashboardRoutes);
+app.use("/api/auth", authRoutes);
 app.get("/", (req, res) => {
   res.json({
     success: true,
