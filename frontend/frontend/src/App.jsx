@@ -1,13 +1,14 @@
-
 import {
   BrowserRouter,
   Routes,
   Route,
+  Navigate,
   useLocation
 } from 'react-router-dom';
 
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
+import { useAuth } from './context/AuthContext';
 
 import Dashboard from './pages/Dashboard';
 import Documents from './pages/Documents';
@@ -15,6 +16,7 @@ import Upload from './pages/Upload';
 import Chat from './pages/Chat';
 import History from './pages/History';
 import Setting from './pages/Setting';
+import Login from './pages/Login';
 
 const pageTitles = {
   '/': 'Dashboard',
@@ -25,9 +27,22 @@ const pageTitles = {
   '/settings': 'Settings'
 };
 
-function Layout() {
+function ProtectedLayout() {
   const location = useLocation();
+  const { isAuthenticated, loading } = useAuth();
   const title = pageTitles[location.pathname] || 'Dashboard';
+
+  if (loading) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'grid', placeItems: 'center' }}>
+        <p className="muted">Verifying session...</p>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
 
   return (
     <div className="app-layout">
@@ -50,9 +65,17 @@ function Layout() {
 }
 
 export default function App() {
+  const { isAuthenticated } = useAuth();
+
   return (
     <BrowserRouter>
-      <Layout />
+      <Routes>
+        <Route
+          path="/login"
+          element={isAuthenticated ? <Navigate to="/" replace /> : <Login />}
+        />
+        <Route path="/*" element={<ProtectedLayout />} />
+      </Routes>
     </BrowserRouter>
   );
 }

@@ -1,18 +1,17 @@
-
+const fs = require("fs/promises");
+const path = require("path");
+const db = require("../config/db");
+const { extractTextFromPDF } = require("../services/pdfService");
+const { retrieveRelevantChunks } = require("../services/retrievalService");
 const {
-  generateSummary,
-  answerQuestion
+  generateScalableSummary,
+  answerQuestionWithRAG
 } = require("../services/aiService");
 
-const db = require("../config/db");
-
-const MAX_TEXT_LENGTH = 30000;
+const UPLOADS_DIR = path.resolve(__dirname, "../../uploads");
 
 function validateDocumentText(text) {
-  return (
-    typeof text === "string" &&
-    text.trim().length > 0
-  );
+  return typeof text === "string" && text.trim().length > 0;
 }
 
 async function testGemini(req, res) {
@@ -21,7 +20,7 @@ async function testGemini(req, res) {
     const ai = await getGeminiClient();
 
     const response = await ai.models.generateContent({
-      model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+      model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
       contents: "Reply with exactly: Gemini connection successful"
     });
 
@@ -42,25 +41,76 @@ async function testGemini(req, res) {
 
 async function summarizeDocument(req, res) {
   try {
-    const { documentText, filename, totalPages } = req.body;
+    const { documentId, documentText, filename, totalPages } = req.body;
+    const userId = req.user.id;
 
-    if (!validateDocumentText(documentText)) {
+    let textToSummarize = documentText;
+    let resolvedFilename =
+      typeof filename === "string" && filename.trim()
+        ? filename.trim()
+        : "Untitled PDF";
+    let resolvedPages =
+      Number.isInteger(Number(totalPages)) && Number(totalPages) >= 0
+        ? Number(totalPages)
+        : 0;
+    let resolvedDocId = null;
+
+    if (documentId !== undefined && documentId !== null) {
+      const parsedId = Number(documentId);
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid documentId."
+        });
+      }
+
+      const [docs] = await db.execute(
+        "SELECT id, filename, file_path, total_pages, user_id FROM documents WHERE id = ?",
+        [parsedId]
+      );
+
+      if (docs.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Document not found."
+        });
+      }
+
+      const doc = docs[0];
+      if (doc.user_id !== userId) {
+        return res.status(403).json({
+          success: false,
+          message: "You do not have permission to summarize this document."
+        });
+      }
+
+      resolvedDocId = doc.id;
+      resolvedFilename = doc.filename;
+      resolvedPages = doc.total_pages || resolvedPages;
+
+      if (!validateDocumentText(textToSummarize)) {
+        const filePath = path.resolve(__dirname, "../../", doc.file_path);
+        if (!filePath.startsWith(UPLOADS_DIR + path.sep)) {
+          return res.status(400).json({
+            success: false,
+            message: "Invalid document file path."
+          });
+        }
+        const buffer = await fs.readFile(filePath);
+        const extracted = await extractTextFromPDF(buffer);
+        textToSummarize = extracted.text;
+      }
+    }
+
+    if (!validateDocumentText(textToSummarize)) {
       return res.status(400).json({
         success: false,
-        message: "Document text is required."
+        message: "Document text or documentId is required."
       });
     }
 
-    if (documentText.length > MAX_TEXT_LENGTH) {
-      return res.status(413).json({
-        success: false,
-        message: "Document text exceeds the 30000 character MVP limit."
-      });
-    }
+    const summary = await generateScalableSummary(textToSummarize);
 
-    const summary = await generateSummary(documentText);
-
-    // Save successfully generated summary in MySQL
     const summaryText =
       typeof summary === "string"
         ? summary
@@ -68,16 +118,14 @@ async function summarizeDocument(req, res) {
 
     const [result] = await db.execute(
       `INSERT INTO summary_history
-       (filename, total_pages, summary)
-       VALUES (?, ?, ?)`,
+       (filename, total_pages, summary, user_id, document_id)
+       VALUES (?, ?, ?, ?, ?)`,
       [
-        typeof filename === "string" && filename.trim()
-          ? filename.trim()
-          : "Untitled PDF",
-        Number.isInteger(Number(totalPages)) && Number(totalPages) >= 0
-          ? Number(totalPages)
-          : 0,
-        summaryText
+        resolvedFilename,
+        resolvedPages,
+        summaryText,
+        userId,
+        resolvedDocId
       ]
     );
 
@@ -87,7 +135,6 @@ async function summarizeDocument(req, res) {
       summary,
       historyId: result.insertId
     });
-
   } catch (error) {
     console.error("Summary error:", error.message);
 
@@ -100,26 +147,21 @@ async function summarizeDocument(req, res) {
 
 async function askDocumentQuestion(req, res) {
   try {
-    const { documentText, question } = req.body;
+    const { documentId, question, topK } = req.body;
+    const userId = req.user.id;
 
-    if (!validateDocumentText(documentText)) {
+    const parsedDocId = Number(documentId);
+    if (!Number.isInteger(parsedDocId) || parsedDocId <= 0) {
       return res.status(400).json({
         success: false,
-        message: "Document text is required."
-      });
-    }
-
-    if (documentText.length > MAX_TEXT_LENGTH) {
-      return res.status(413).json({
-        success: false,
-        message: "Document text exceeds the 30000 character MVP limit."
+        message: "A valid documentId is required."
       });
     }
 
     if (
       typeof question !== "string" ||
       !question.trim() ||
-      question.length > 1000
+      question.trim().length > 1000
     ) {
       return res.status(400).json({
         success: false,
@@ -127,15 +169,52 @@ async function askDocumentQuestion(req, res) {
       });
     }
 
-    const answer = await answerQuestion(
-      documentText,
-      question.trim()
+    const [documents] = await db.execute(
+      `SELECT id, filename, user_id, indexing_status, chunk_count
+       FROM documents
+       WHERE id = ?`,
+      [parsedDocId]
     );
+
+    if (documents.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Document not found."
+      });
+    }
+
+    const doc = documents[0];
+    if (doc.user_id !== userId) {
+      return res.status(403).json({
+        success: false,
+        message: "You do not have permission to query this document."
+      });
+    }
+
+    if (doc.indexing_status !== "Completed") {
+      return res.status(409).json({
+        success: false,
+        message: `Document indexing status is "${doc.indexing_status}". Please wait for indexing to complete or reindex the document.`
+      });
+    }
+
+    const retrieval = await retrieveRelevantChunks({
+      question: question.trim(),
+      documentId: doc.id,
+      userId,
+      topK
+    });
+
+    const ragResult = await answerQuestionWithRAG({
+      question: question.trim(),
+      retrievedChunks: retrieval.chunks
+    });
 
     return res.json({
       success: true,
-      message: "Answer generated successfully.",
-      answer
+      answer: ragResult.answer,
+      sources: ragResult.sources,
+      retrievedChunks: retrieval.totalRetrieved
     });
   } catch (error) {
     console.error("Question error:", error.message);

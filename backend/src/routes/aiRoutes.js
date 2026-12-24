@@ -1,5 +1,5 @@
-
 const express = require("express");
+const authMiddleware = require("../middleware/authMiddleware");
 
 const {
   testGemini,
@@ -10,7 +10,7 @@ const {
 const router = express.Router();
 
 router.get("/test", testGemini);
-router.post("/summarize", summarizeDocument);
-router.post("/ask", askDocumentQuestion);
+router.post("/summarize", authMiddleware, summarizeDocument);
+router.post("/ask", authMiddleware, askDocumentQuestion);
 
 module.exports = router;

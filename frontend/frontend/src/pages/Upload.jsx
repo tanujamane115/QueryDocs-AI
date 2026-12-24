@@ -1,4 +1,3 @@
-
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -7,7 +6,10 @@ import {
   Sparkles,
   MessageCircle,
   LoaderCircle,
-  CheckCircle
+  CheckCircle,
+  Copy,
+  Download,
+  AlertTriangle
 } from 'lucide-react';
 
 import api from '../services/api';
@@ -20,7 +22,9 @@ export default function Upload() {
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
+  const [indexedDoc, setIndexedDoc] = useState(null);
   const [summary, setSummary] = useState(null);
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 
   const processPDF = async () => {
@@ -32,48 +36,64 @@ export default function Upload() {
     setLoading(true);
     setError('');
     setSummary(null);
+    setIndexedDoc(null);
     setDocument(null);
 
     try {
-      setStage('Uploading and extracting PDF text...');
+      setStage('Uploading PDF, extracting text, chunking & indexing vectors...');
 
       const formData = new FormData();
       formData.append('document', file);
 
-      const uploadResponse = await api.post(
-        '/documents/upload',
-        formData
-      );
-
+      const uploadResponse = await api.post('/documents/upload', formData);
       const doc = uploadResponse.data.document;
 
-      if (!doc?.extractedText?.trim()) {
-        throw new Error('No readable text found in this PDF.');
+      if (!doc?.id) {
+        throw new Error('Unexpected upload response from server.');
       }
 
-      // Save document for the AI Chat page
-      setDocument({
+      const docMeta = {
+        id: doc.id,
         filename: doc.filename,
-        pages: doc.totalPages,
-        text: doc.extractedText
+        totalPages: doc.totalPages,
+        indexingStatus: doc.indexingStatus || 'Completed',
+        chunkCount: doc.chunkCount || 0
+      };
+
+      setIndexedDoc(docMeta);
+      setDocument(docMeta);
+
+      setStage(
+        `Indexed ${doc.chunkCount} chunks in Qdrant. Generating AI summary...`
+      );
+
+      const summaryResponse = await api.post('/ai/summarize', {
+        documentId: doc.id,
+        documentText: doc.extractedText,
+        filename: doc.filename,
+        totalPages: doc.totalPages
       });
 
-      setStage('Generating your AI summary...');
-
-     const summaryResponse = await api.post('/ai/summarize', {
-  documentText: doc.extractedText,
-  filename: doc.filename,
-  totalPages: doc.totalPages
-});
       setSummary({
         filename: doc.filename,
         pages: doc.totalPages,
+        chunkCount: doc.chunkCount,
         result: summaryResponse.data.summary
       });
 
-      setStage('Summary generated successfully!');
-
+      setStage('Ready for AI Chat!');
     } catch (err) {
+      const failedDoc = err.response?.data?.document;
+      if (failedDoc?.id) {
+        setIndexedDoc({
+          id: failedDoc.id,
+          filename: failedDoc.filename,
+          totalPages: failedDoc.totalPages,
+          indexingStatus: failedDoc.indexingStatus || 'Failed',
+          chunkCount: failedDoc.chunkCount || 0
+        });
+      }
+
       setError(
         err.response?.data?.message ||
         err.message ||
@@ -85,13 +105,38 @@ export default function Upload() {
     }
   };
 
+  const copySummary = async () => {
+    if (!summary?.result) return;
+    const text =
+      typeof summary.result === 'string'
+        ? summary.result
+        : JSON.stringify(summary.result, null, 2);
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const downloadSummary = () => {
+    if (!summary?.result) return;
+    const text =
+      typeof summary.result === 'string'
+        ? summary.result
+        : JSON.stringify(summary.result, null, 2);
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${summary.filename.replace(/\.pdf$/i, '')}-summary.txt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="page-container">
-
       <div className="page-heading">
         <h2>Upload Document</h2>
         <p className="muted">
-          Upload your PDF and generate an AI-powered summary.
+          Upload your PDF to index it for RAG Chat and generate an AI summary.
         </p>
       </div>
 
@@ -99,7 +144,7 @@ export default function Upload() {
         <UploadCloud size={48} />
 
         <h3>Upload your PDF document</h3>
-        <p>Choose a PDF from your computer</p>
+        <p>Choose a PDF from your computer (max 5 MB)</p>
 
         <input
           type="file"
@@ -108,6 +153,7 @@ export default function Upload() {
           onChange={(e) => {
             setFile(e.target.files?.[0] || null);
             setSummary(null);
+            setIndexedDoc(null);
             setDocument(null);
             setError('');
             setStage('');
@@ -125,7 +171,7 @@ export default function Upload() {
           className="primary-btn"
           onClick={processPDF}
           disabled={!file || loading}
-          style={{ marginTop: 20 }}
+          style={{ marginTop: 20, display: 'inline-flex', alignItems: 'center', gap: 8 }}
         >
           {loading ? (
             <>
@@ -135,21 +181,39 @@ export default function Upload() {
           ) : (
             <>
               <Sparkles size={17} />
-              Generate AI Summary
+              Upload, Index &amp; Summarize
             </>
           )}
         </button>
 
-        {stage && <p style={{ marginTop: 18 }}>{stage}</p>}
+        {stage && (
+          <p style={{ marginTop: 18, fontWeight: 500, color: 'var(--primary)' }}>
+            {stage}
+          </p>
+        )}
+
+        {indexedDoc && (
+          <div style={{ marginTop: 12, fontSize: 13 }}>
+            {indexedDoc.indexingStatus === 'Completed' ? (
+              <span className="status-badge completed">
+                Indexed ({indexedDoc.chunkCount} chunks)
+              </span>
+            ) : (
+              <span className="status-badge failed">
+                <AlertTriangle size={13} style={{ marginRight: 4 }} />
+                Indexing {indexedDoc.indexingStatus}
+              </span>
+            )}
+          </div>
+        )}
 
         {error && (
-          <p className="error-message">{error}</p>
+          <p className="error-message" style={{ marginTop: 12 }}>{error}</p>
         )}
       </div>
 
       {summary && (
         <div className="card summary-result">
-
           <div className="summary-header">
             <div>
               <h3>
@@ -158,7 +222,7 @@ export default function Upload() {
               </h3>
 
               <p className="muted">
-                {summary.filename} · {summary.pages} pages
+                {summary.filename} · {summary.pages} pages · {summary.chunkCount} indexed chunks
               </p>
             </div>
 
@@ -167,7 +231,7 @@ export default function Upload() {
 
           <div className="summary-content">
             {typeof summary.result === 'string' ? (
-              <p>{summary.result}</p>
+              <p style={{ whiteSpace: 'pre-wrap' }}>{summary.result}</p>
             ) : (
               <pre>
                 {JSON.stringify(summary.result, null, 2)}
@@ -175,18 +239,36 @@ export default function Upload() {
             )}
           </div>
 
-          <button
-            className="primary-btn"
-            onClick={() => navigate('/chat')}
-            style={{ marginTop: 20 }}
-          >
-            <MessageCircle size={17} />
-            Ask AI
-          </button>
+          <div style={{ display: 'flex', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+            <button
+              className="primary-btn"
+              onClick={() => navigate('/chat')}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+            >
+              <MessageCircle size={17} />
+              Ask AI
+            </button>
 
+            <button
+              className="secondary-btn"
+              onClick={copySummary}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+            >
+              <Copy size={16} />
+              {copied ? 'Copied!' : 'Copy Summary'}
+            </button>
+
+            <button
+              className="secondary-btn"
+              onClick={downloadSummary}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}
+            >
+              <Download size={16} />
+              Download
+            </button>
+          </div>
         </div>
       )}
-
     </div>
   );
 }

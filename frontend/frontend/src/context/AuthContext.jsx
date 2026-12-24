@@ -1,4 +1,3 @@
-
 import { createContext, useContext, useEffect, useState } from 'react';
 import api from '../services/api';
 
@@ -8,7 +7,6 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Restore and verify an existing login session
   useEffect(() => {
     const restoreSession = async () => {
       const token = localStorage.getItem('token');
@@ -20,7 +18,6 @@ export function AuthProvider({ children }) {
 
       try {
         api.defaults.headers.common.Authorization = `Bearer ${token}`;
-
         const response = await api.get('/auth/me');
         setUser(response.data.user);
       } catch (error) {
@@ -33,9 +30,17 @@ export function AuthProvider({ children }) {
     };
 
     restoreSession();
+
+    const handleUnauthorized = () => {
+      localStorage.removeItem('token');
+      delete api.defaults.headers.common.Authorization;
+      setUser(null);
+    };
+
+    window.addEventListener('auth:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('auth:unauthorized', handleUnauthorized);
   }, []);
 
-  // Login
   const login = async (email, password) => {
     const response = await api.post('/auth/login', {
       email,
@@ -51,7 +56,6 @@ export function AuthProvider({ children }) {
     return response.data;
   };
 
-  // Register
   const register = async (name, email, password) => {
     const response = await api.post('/auth/register', {
       name,
@@ -68,7 +72,6 @@ export function AuthProvider({ children }) {
     return response.data;
   };
 
-  // Logout
   const logout = () => {
     localStorage.removeItem('token');
     delete api.defaults.headers.common.Authorization;

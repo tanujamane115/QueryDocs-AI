@@ -1,4 +1,3 @@
-
 import { NavLink } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -7,8 +6,10 @@ import {
   MessageSquare,
   History,
   Settings,
-  Brain
+  Brain,
+  LogOut
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 const links = [
   { name: 'Dashboard', path: '/', icon: LayoutDashboard },
@@ -20,6 +21,9 @@ const links = [
 ];
 
 export default function Sidebar() {
+  const { user, logout } = useAuth();
+  const initial = (user?.name || user?.email || 'U').charAt(0).toUpperCase();
+
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -45,12 +49,27 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      <div className="sidebar-profile">
-        <div className="avatar">U</div>
-        <div>
-          <b>User Account</b>
-          <p>Free Plan</p>
+      <div className="sidebar-profile" style={{ justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', gap: 11, alignItems: 'center', minWidth: 0 }}>
+          <div className="avatar">{initial}</div>
+          <div style={{ minWidth: 0 }}>
+            <b style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {user?.name || 'User Account'}
+            </b>
+            <p style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {user?.email || 'Free Plan'}
+            </p>
+          </div>
         </div>
+
+        <button
+          className="icon-btn"
+          title="Sign out"
+          onClick={logout}
+          aria-label="Sign out"
+        >
+          <LogOut size={16} />
+        </button>
       </div>
     </aside>
   );

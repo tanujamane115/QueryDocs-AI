@@ -1,5 +1,5 @@
-
 const express = require("express");
+const authMiddleware = require("../middleware/authMiddleware");
 
 const {
   getDashboardStats
@@ -7,6 +7,6 @@ const {
 
 const router = express.Router();
 
-router.get("/stats", getDashboardStats);
+router.get("/stats", authMiddleware, getDashboardStats);
 
 module.exports = router;

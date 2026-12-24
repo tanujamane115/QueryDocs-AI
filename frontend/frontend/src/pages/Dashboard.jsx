@@ -1,15 +1,14 @@
-
 import { useEffect, useState } from 'react';
 import {
   Files,
   FileCheck,
-  MessageSquare,
+  Database,
   HardDrive,
   ArrowRight,
   Clock,
-  UploadCloud,
   LoaderCircle,
-  RefreshCw
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 
 import StatCard from '../components/StatCard';
@@ -21,6 +20,10 @@ export default function Dashboard() {
   const [stats, setStats] = useState({
     totalDocuments: 0,
     processedDocuments: 0,
+    indexedDocuments: 0,
+    pendingIndexing: 0,
+    failedIndexing: 0,
+    totalIndexedChunks: 0,
     storageBytes: 0,
     aiConversations: null
   });
@@ -34,7 +37,6 @@ export default function Dashboard() {
   const loadDashboard = async () => {
     try {
       const response = await api.get('/dashboard/stats');
-
       setStats(response.data.stats);
       setDocuments(response.data.recentDocuments || []);
     } catch (err) {
@@ -70,20 +72,11 @@ export default function Dashboard() {
         const formData = new FormData();
         formData.append('document', file);
 
-        const uploadResponse = await api.post(
-          '/documents/upload',
-          formData
-        );
-
+        const uploadResponse = await api.post('/documents/upload', formData);
         const doc = uploadResponse.data.document;
 
-        if (!doc?.extractedText?.trim()) {
-          throw new Error(
-            `${file.name} was uploaded, but no readable text was found.`
-          );
-        }
-
         await api.post('/ai/summarize', {
+          documentId: doc.id,
           documentText: doc.extractedText,
           filename: doc.filename,
           totalPages: doc.totalPages
@@ -91,19 +84,16 @@ export default function Dashboard() {
       }
 
       setMessage(
-        `${files.length} PDF file(s) uploaded and summarized successfully.`
+        `${files.length} PDF file(s) uploaded, indexed, and summarized successfully.`
       );
 
       await loadDashboard();
-
     } catch (err) {
       setError(
         err.response?.data?.message ||
         err.message ||
         'PDF upload failed.'
       );
-
-      // Refresh in case a PDF was saved before a later step failed
       await loadDashboard();
     } finally {
       setUploading(false);
@@ -112,13 +102,10 @@ export default function Dashboard() {
 
   const formatStorage = (bytes) => {
     if (!bytes) return '0 MB';
-
     const mb = bytes / (1024 * 1024);
-
     if (mb >= 1024) {
       return `${(mb / 1024).toFixed(2)} GB`;
     }
-
     return `${mb.toFixed(2)} MB`;
   };
 
@@ -127,7 +114,7 @@ export default function Dashboard() {
       <div className="welcome-section">
         <h1 className="page-heading">Welcome back!</h1>
         <p className="muted">
-          Manage your documents and discover insights with AI.
+          Manage your documents, vector index, and RAG insights with AI.
         </p>
       </div>
 
@@ -140,17 +127,17 @@ export default function Dashboard() {
         />
 
         <StatCard
-          title="Processed"
-          value={loading ? '...' : stats.processedDocuments}
+          title="Indexed for RAG"
+          value={loading ? '...' : stats.indexedDocuments}
           icon={FileCheck}
-          description="Successfully analyzed"
+          description={`${stats.pendingIndexing} awaiting · ${stats.failedIndexing} failed`}
         />
 
         <StatCard
-          title="AI Conversations"
-          value="Not available"
-          icon={MessageSquare}
-          description="Chat history tracking not added yet"
+          title="Indexed Chunks"
+          value={loading ? '...' : stats.totalIndexedChunks}
+          icon={Database}
+          description="Stored in Qdrant vector DB"
         />
 
         <StatCard
@@ -161,6 +148,13 @@ export default function Dashboard() {
         />
       </div>
 
+      {stats.failedIndexing > 0 && (
+        <p className="error-message" style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 15 }}>
+          <AlertTriangle size={16} />
+          {stats.failedIndexing} document(s) failed indexing. Visit My Documents to reindex them.
+        </p>
+      )}
+
       <h3 className="section-title">Upload a document</h3>
 
       <UploadArea
@@ -169,9 +163,9 @@ export default function Dashboard() {
       />
 
       {uploading && (
-        <p style={{ marginTop: 15 }}>
+        <p style={{ marginTop: 15, display: 'flex', alignItems: 'center', gap: 8 }}>
           <LoaderCircle size={17} />
-          Uploading and generating AI summaries...
+          Uploading, indexing vectors in Qdrant, and generating AI summaries...
         </p>
       )}
 
@@ -199,7 +193,7 @@ export default function Dashboard() {
                 name: doc.filename,
                 size: formatStorage(doc.file_size_bytes),
                 date: new Date(doc.created_at).toLocaleDateString(),
-                status: doc.status
+                status: doc.indexing_status || doc.status
               }}
             />
           ))
@@ -219,7 +213,7 @@ export default function Dashboard() {
         <div>
           <b>Recent activity</b>
           <p className="muted">
-            Your dashboard displays your latest uploaded documents.
+            Your dashboard displays your latest uploaded and indexed documents.
           </p>
         </div>
 

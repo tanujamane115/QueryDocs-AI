@@ -137,7 +137,38 @@ const login = async (req, res) => {
   }
 };
 
+// GET CURRENT LOGGED-IN USER
+const getMe = async (req, res) => {
+  try {
+    const [users] = await db.execute(
+      "SELECT id, name, email FROM users WHERE id = ?",
+      [req.user.id]
+    );
+
+    if (users.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found."
+      });
+    }
+
+    return res.json({
+      success: true,
+      user: users[0]
+    });
+
+  } catch (error) {
+    console.error("Get user error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch user details."
+    });
+  }
+};
+
 module.exports = {
   register,
-  login
+  login,
+  getMe
 };
